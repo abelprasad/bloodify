@@ -38,6 +38,12 @@ jobs:
           if (-not (Get-Command clang -ErrorAction SilentlyContinue) -or -not (Get-Command lld-link -ErrorAction SilentlyContinue)) {
             choco install llvm -y --no-progress 2>&1 | Tee-Object -Append spike-out/clang.txt
           }
+      - name: Fetch packages
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          & $env:BLOOD pkg fetch *>&1 | Tee-Object spike-out/pkg-fetch.log
+          "exit=$LASTEXITCODE" | Tee-Object -Append spike-out/pkg-fetch.log
       - name: Tests per package
         shell: pwsh
         continue-on-error: true
