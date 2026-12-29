@@ -1,0 +1,10 @@
+/// Spike probe: proves pkg/ui opens a native window on Windows. Not part of the app.
+Package {
+    name: "ui_probe"
+    entry: "ui_probe.main"
+    caps: []
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+}

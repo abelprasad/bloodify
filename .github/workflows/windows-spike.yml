@@ -1,0 +1,83 @@
+name: windows-spike
+on:
+  push:
+    branches: [spike/windows]
+  workflow_dispatch:
+jobs:
+  spike:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Toolchain download and SHA verify
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force spike-out | Out-Null
+          $url = 'https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-windows-x86_64.zip'
+          Invoke-WebRequest $url -OutFile blood.zip
+          $hash = (Get-FileHash blood.zip -Algorithm SHA256).Hash.ToLower()
+          "sha256=$hash" | Tee-Object spike-out/toolchain.txt
+          if ($hash -ne '5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc') { throw "SHA mismatch: $hash" }
+          Expand-Archive blood.zip -DestinationPath blood-toolchain -Force
+          Get-ChildItem blood-toolchain -Recurse -Depth 2 | Select-Object -ExpandProperty FullName | Tee-Object -Append spike-out/toolchain.txt
+          $blood = Get-ChildItem blood-toolchain -Recurse -Filter blood.exe | Select-Object -First 1
+          if (-not $blood) { throw 'blood.exe not found in archive' }
+          "BLOOD=$($blood.FullName)" >> $env:GITHUB_ENV
+          $env:PATH = "$($blood.DirectoryName);$env:PATH"
+          & $blood.FullName --version 2>&1 | Tee-Object -Append spike-out/toolchain.txt
+      - name: Clang and linker check
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          where.exe clang 2>&1 | Tee-Object spike-out/clang.txt
+          where.exe lld-link 2>&1 | Tee-Object -Append spike-out/clang.txt
+          clang --version 2>&1 | Tee-Object -Append spike-out/clang.txt
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue) -or -not (Get-Command lld-link -ErrorAction SilentlyContinue)) {
+            choco install llvm -y --no-progress 2>&1 | Tee-Object -Append spike-out/clang.txt
+          }
+      - name: Tests per package
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $pkgs = @('vorbis','visuals','sound','librespot','soloist','app/bloodify','app/wire','visuals/metal')
+          foreach ($p in $pkgs) {
+            $name = $p -replace '/','-'
+            "=== blood test $p ===" | Tee-Object "spike-out/test-$name.log"
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            & $env:BLOOD test $p *>&1 | Tee-Object -Append "spike-out/test-$name.log"
+            $code = $LASTEXITCODE; $sw.Stop()
+            "exit=$code seconds=$([math]::Round($sw.Elapsed.TotalSeconds,1))" | Tee-Object -Append "spike-out/test-$name.log"
+          }
+      - name: Build pure entry and ui probe
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          foreach ($t in @(@('vorbis_check.main','vorbis-check.exe'), @('ui_probe.main','ui-probe.exe'))) {
+            "=== blood build $($t[0]) ===" | Tee-Object "spike-out/build-$($t[1]).log"
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            & $env:BLOOD build $t[0] -o "spike-out/$($t[1])" *>&1 | Tee-Object -Append "spike-out/build-$($t[1]).log"
+            $code = $LASTEXITCODE; $sw.Stop()
+            "exit=$code seconds=$([math]::Round($sw.Elapsed.TotalSeconds,1))" | Tee-Object -Append "spike-out/build-$($t[1]).log"
+            if (Test-Path "spike-out/$($t[1])") { Get-Item "spike-out/$($t[1])" | Select-Object Name,Length | Tee-Object -Append "spike-out/build-$($t[1]).log" }
+          }
+      - name: Build Bloodify app target (seam error catalog)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          & $env:BLOOD build bloodify.main -o spike-out/bloodify.exe *>&1 | Tee-Object spike-out/build-bloodify.log
+          "exit=$LASTEXITCODE" | Tee-Object -Append spike-out/build-bloodify.log
+      - name: Summary
+        shell: pwsh
+        if: always()
+        run: |
+          Get-ChildItem spike-out | Select-Object Name,Length | Format-Table | Tee-Object spike-out/summary.txt
+          foreach ($f in Get-ChildItem spike-out/*.log) { "--- $($f.Name)"; Get-Content $f -Tail 5 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-spike
+          path: spike-out/
+          if-no-files-found: warn
